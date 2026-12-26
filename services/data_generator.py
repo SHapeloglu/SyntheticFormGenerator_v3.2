@@ -7,6 +7,8 @@ from typing import Any
 
 from faker import Faker
 
+from services import kelime_havuzu as havuz
+
 fake = Faker("tr_TR")
 
 # ---------------------------------------------------------------------------
@@ -200,6 +202,33 @@ JOB_PROFILES: list[dict[str, str]] = [
     {"profession": "Şoför", "job": "Dağıtım", "department": "Lojistik"},
 ]
 
+ESKI_ISVEREN_ORANI = 0.25   # market zinciri + market meslekleri; kalanı kelime_havuzu'ndaki uydurma firmalar
+
+
+def secenek_isler(sektor: str) -> list[dict[str, str]]:
+    """İşverenin sektörüne uyan meslekler (bilinmeyen sektör = market meslekleri)."""
+    return [{"profession": m, "job": i, "department": b} for m, i, b in havuz.ISLER.get(sektor, [])] or JOB_PROFILES
+
+
+def isveren_ve_is() -> tuple[tuple[str, str], dict[str, str]]:
+    if random.random() < ESKI_ISVEREN_ORANI:
+        return random.choice(EMPLOYERS), random.choice(JOB_PROFILES)
+    employer = havuz.yeni_isveren(random)
+    return employer, random.choice(secenek_isler(employer[1]))
+
+
+def yerlesim() -> tuple[str, str]:
+    """(ilçe, il): yarısı İzmir."""
+    if random.random() < 0.5:
+        return random.choice(IZMIR_DISTRICTS), "İzmir"
+    il = random.choice(list(havuz.ILCELER))
+    return random.choice(havuz.ILCELER[il]), il
+
+
+def ayni_ilde(il: str) -> str:
+    return random.choice(IZMIR_DISTRICTS if il == "İzmir" else havuz.ILCELER[il])
+
+
 # Kronik durum → tutarlı alanlar (konjenital/kronik kutusu, anamnez hücresi, ICD, tedavi açıklaması)
 CONDITIONS = [
     {"name": "Hipertansiyon", "short": "HT", "icd": "I10", "cell": "anamnez2_kalp_hastaligi", "treat": "HT tedavisi", "bp": True},
@@ -325,6 +354,9 @@ EXAM_FIELDS = {
         "abnormal": ["Sol bacak varis", "Obez", "Tiroid nodülü palpe"],
     },
 }
+for _alan, _ekler in havuz.MUAYENE_EK.items():
+    for _profil, _metinler in _ekler.items():
+        EXAM_FIELDS[_alan][_profil].extend(_metinler)
 EXAM_PROBABILITY = {
     "muayene_goz": 0.86, "muayene_kbb": 0.86, "muayene_deri": 0.75,
     "muayene_kardiyovaskuler": 0.90, "muayene_solunum": 0.90, "muayene_sindirim": 0.65,
@@ -353,6 +385,9 @@ CONCLUSIONS = {
     "İş değişikliği": ["Yeni görevine uygundur", "Yeni işinde çalışabilir", "Görev değişikliği uygun"],
     "İşe dönüş": ["İşe dönmesinde sakınca yoktur", "İşe dönebilir", "Hafif işte çalışabilir"],
 }
+
+for _tur, _metinler in havuz.KANAAT_EK.items():
+    CONCLUSIONS[_tur].extend(_metinler)
 
 PROFILE_LABELS = {
     "minimal": "Minimalist (kısa tıbbi ifadeler)",
@@ -448,8 +483,8 @@ def generate_identity(index: int, optional_rate: float, first_exam: date) -> dic
     first = fake.first_name_male() if gender == "Erkek" else fake.first_name_female()
     # İlk muayenede 18–58 yaş (hekim.md: geçerli yaş aralığı 15–75)
     birth = biased_date(date(first_exam.year - 58, 1, 1), date(first_exam.year - 18, first_exam.month, min(first_exam.day, 28)))
-    district = random.choice(IZMIR_DISTRICTS)
-    address = random.choice([f"{district} / İzmir", f"{district} İzmir", f"{district}/İzmir"])  # ev adresi: yalnız ilçe ve il, mahalle/sokak yok
+    district, il = yerlesim()
+    address = random.choice([f"{district} / {il}", f"{district} {il}", f"{district}/{il}"])  # ev adresi: yalnız ilçe ve il, mahalle/sokak yok
     height = random.randint(165, 192) if gender == "Erkek" else random.randint(152, 176)
     conditions = random.sample(CONDITIONS, k=random.choices([0, 1, 2], weights=[62, 30, 8])[0])
     return {
@@ -458,10 +493,11 @@ def generate_identity(index: int, optional_rate: float, first_exam: date) -> dic
         "name": f"{first} {fake.last_name()}",
         "tc": synthetic_tc(index),
         "birth": birth,
-        "birth_place": random.choice(BIRTH_PLACES),
+        "birth_place": random.choice(BIRTH_PLACES if random.random() < 0.4 else havuz.DOGUM_YERLERI),
         "birth_sep": "." if random.random() < 0.08 else "/",
         "education": random.choice(["İlkokul", "Ortaokul", "Lise", "Lise", "Meslek Lisesi", "Önlisans", "Üniversite", "Lisans"]),
         "address": maybe(address, optional_rate),
+        "il": il,
         "married": maybe(random.choice(["Evli", "Bekar", "Bekâr", "Evli"]), min(0.98, optional_rate + 0.12)),
         "phone": fake_phone(),
         "height": height,
@@ -494,9 +530,11 @@ def previous_jobs(birth_year: int, exam_year: int, optional_rate: float) -> dict
         end = random.randint(start + 1, min(start + 6, latest))
         years.append((start, end))
         start = min(end + random.randint(0, 1), latest - 1)
-    employers = random.sample(PREVIOUS_EMPLOYERS, k=count)
+    employers = [random.choice(PREVIOUS_EMPLOYERS) if random.random() < 0.4 else havuz.onceki_isyeri(random) for _ in range(count)]
+    if count == 2 and employers[0] == employers[1]:
+        employers = random.sample(PREVIOUS_EMPLOYERS, k=2)
     sectors = [random.choice(PREVIOUS_SECTORS) for _ in range(count)]
-    jobs = [random.choice(JOB_PROFILES)["profession"] for _ in range(count)]
+    jobs = [isveren_ve_is()[1]["profession"] for _ in range(count)]
     tarih = " / ".join(f"{a}-{b}" for a, b in years)
     if random.random() < 0.08:  # yarım bırakılmış "2019-" yazımı
         tarih = f"{years[-1][0]}-"
@@ -622,7 +660,8 @@ def generate_form(identity: dict[str, Any], exam_type: str, exam_date: date, pro
     systolic -= systolic % 5 if random.random() < 0.7 else 0  # hekimler çoğunlukla 5'e yuvarlar
     diastolic -= diastolic % 5 if random.random() < 0.7 else 0
     previous = identity["previous"]
-    district = random.choice(IZMIR_DISTRICTS)
+    il = identity["il"]
+    district = ayni_ilde(il)  # işyeri, evle aynı ilde
     chronic = " + ".join(random.choice([c["name"], c["short"]]) for c in identity["conditions"])
 
     bekar = str(identity["married"]).startswith("Bek")  # bekârın çocuk soygeçmişi yazılmaz (tam dolu modda da boş kalır)
@@ -630,7 +669,7 @@ def generate_form(identity: dict[str, Any], exam_type: str, exam_date: date, pro
     values: dict[str, Any] = {
         "isveren_unvani": maybe(employer[0], rate),
         "sgk_sicilno": maybe(" ".join(str(random.randint(10 ** (n - 1), 10 ** n - 1)) for n in (1, 4, 2, 2, 7, 3)), 0.12),
-        "isveren_adresi": maybe(random.choice([f"{district} İzmir", f"{district} / İzmir", district, f"{random.randint(1000, 9999)} Sk. {district}"]), rate - 0.10),
+        "isveren_adresi": maybe(random.choice([f"{district} {il}", f"{district} / {il}", district, f"{random.randint(1000, 9999)} Sk. {district}"]), rate - 0.10),
         "calisan_adi_soyadi": identity["name"],
         "calisan_tc_no": identity["tc"],
         "calisan_dogumyeri_ve_tarihi": f"{identity['birth_place']} {format_date(identity['birth'], identity['birth_sep'])}",
@@ -737,25 +776,24 @@ def generate_records(count: int, fill_rate: int = 85, doctor_profile: str = "ran
     repeats = round(count * repeat_rate / 100) if count >= 4 else 0
     firsts = count - repeats
     doctors = doctor_pool()
-    employer = random.choice(EMPLOYERS)
     last_day = date.today() - timedelta(days=1)
 
-    people: list[tuple[dict[str, Any], dict[str, str], date]] = []
+    people: list[tuple[dict[str, Any], tuple[str, str], dict[str, str], date]] = []
     records: list[dict[str, Any]] = []
     for offset in range(firsts):
         exam_date = biased_date(date(2019, 1, 2), last_day - timedelta(days=400))
         identity = generate_identity(start_index + offset, rate, exam_date)
-        job = random.choice(JOB_PROFILES)
+        employer, job = isveren_ve_is()
         exam_type = random.choices(EXAM_TYPES, weights=[55, 35, 5, 5])[0]
-        people.append((identity, job, exam_date))
+        people.append((identity, employer, job, exam_date))
         records.append(generate_form(identity, exam_type, exam_date, choose_profile(doctor_profile),
                                      fill_rate, employer, random.choice(doctors), job))
 
     for _ in range(repeats):
-        identity, job, previous_date = random.choice(people)
+        identity, employer, job, previous_date = random.choice(people)
         exam_type = random.choices(["Periyodik", "İş değişikliği", "İşe dönüş"], weights=[70, 15, 15])[0]
         if exam_type == "İş değişikliği":
-            job = random.choice([j for j in JOB_PROFILES if j["department"] != job["department"]])
+            job = random.choice([j for j in secenek_isler(employer[1]) if j["department"] != job["department"]])
         later = biased_date(previous_date + timedelta(days=200), last_day)
         identity = copy.deepcopy(identity)
         if random.random() < 0.3 and len(identity["conditions"]) < 2:  # aradan geçen sürede yeni tanı
